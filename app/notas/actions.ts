@@ -3,7 +3,8 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { crearNota, actualizarNota, borrarNota } from "@/lib/notas";
+import { crearNota, actualizarNota, borrarNota, obtenerNota } from "@/lib/notas";
+import { requerirUsuario } from "@/lib/auth";
 
 const esquemaNota = z.object({
   titulo: z.string().trim().min(1, "El título es obligatorio").max(255),
@@ -12,7 +13,6 @@ const esquemaNota = z.object({
 
 const esquemaId = z.coerce.number().int().positive();
 
-// Campo vacío = sin ubicación; si trae número, debe estar en rango
 const coordenada = (min: number, max: number) =>
   z.preprocess(
     (v) => (v === "" || v === null ? undefined : v),
@@ -33,6 +33,7 @@ export async function crearNotaAction(
   _estado: EstadoFormulario,
   formData: FormData,
 ): Promise<EstadoFormulario> {
+  const usuario = await requerirUsuario();
   const valores = {
     titulo: String(formData.get("titulo") ?? ""),
     contenido: String(formData.get("contenido") ?? ""),
@@ -48,7 +49,7 @@ export async function crearNotaAction(
   if (!ubicacion.success) {
     return { error: "La ubicación no es válida", valores };
   }
-  await crearNota({ ...resultado.data, ...ubicacion.data });
+  await crearNota({ usuarioId: usuario.id, ...resultado.data, ...ubicacion.data });
   revalidatePath("/notas");
   redirect("/notas");
 }
@@ -58,7 +59,11 @@ export async function editarNotaAction(
   _estado: EstadoFormulario,
   formData: FormData,
 ): Promise<EstadoFormulario> {
+  const usuario = await requerirUsuario();
   const idValido = esquemaId.parse(id);
+  if (!(await obtenerNota(usuario.id, idValido))) {
+    throw new Error("Nota no encontrada");
+  }
   const valores = {
     titulo: String(formData.get("titulo") ?? ""),
     contenido: String(formData.get("contenido") ?? ""),
@@ -67,15 +72,16 @@ export async function editarNotaAction(
   if (!resultado.success) {
     return { error: resultado.error.issues[0].message, valores };
   }
-  await actualizarNota(idValido, resultado.data);
+  await actualizarNota(usuario.id, idValido, resultado.data);
   revalidatePath("/notas");
   revalidatePath(`/notas/${idValido}`);
   redirect(`/notas/${idValido}`);
 }
 
 export async function borrarNotaAction(id: number) {
+  const usuario = await requerirUsuario();
   const idValido = esquemaId.parse(id);
-  await borrarNota(idValido);
+  await borrarNota(usuario.id, idValido);
   revalidatePath("/notas");
   redirect("/notas");
 }
