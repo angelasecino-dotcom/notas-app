@@ -2,8 +2,13 @@
 """Muestra las notas de la app en una tabla, desde Cliente_A.
 
 Uso:
-  python3 tabla.py                      -> notas de todos los usuarios
-  python3 tabla.py correo@ejemplo.com   -> solo las notas de ese usuario
+  python3 tabla.py                          -> base local (Docker en la laptop, vía el Router)
+  python3 tabla.py correo@ejemplo.com       -> base local, solo las notas de ese usuario
+  python3 tabla.py --nube                   -> base en la nube (Neon, la que usa Vercel)
+  python3 tabla.py --nube correo@ejemplo.com
+
+En modo --nube pide la cadena de conexión de Neon (no se muestra al escribirla)
+o la toma de la variable de entorno NOTAS_URL.
 
 Usa el cliente psql (paquete postgresql-client); no necesita instalar nada más.
 La contraseña se pide al ejecutar: no se guarda en este archivo.
@@ -30,8 +35,8 @@ SELECT n.id,
        to_char(n.creada_en AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD'),
        CASE WHEN n.latitud IS NULL THEN ''
             ELSE round(n.latitud::numeric, 4) || ', ' || round(n.longitud::numeric, 4) END
-FROM notas n
-LEFT JOIN usuarios u ON u.id = n.usuario_id
+FROM public.notas n
+LEFT JOIN public.usuarios u ON u.id = n.usuario_id
 WHERE n.archivada = false
   AND (:'email' = '' OR u.email = lower(:'email'))
 ORDER BY u.nombre, n.id;
@@ -47,13 +52,15 @@ def recortar(texto, ancho):
     return texto if len(texto) <= ancho else texto[: ancho - 1] + "…"
 
 
-def consultar(email, password):
-    entorno = dict(os.environ, PGPASSWORD=password)
-    resultado = subprocess.run(
-        ["psql", "-h", HOST, "-p", PUERTO, "-U", USUARIO_BD, "-d", BD,
-         "-X", "-q", "-A", "-t", "-F", SEP, "-v", f"email={email}", "-v", "ON_ERROR_STOP=1"],
-        input=SQL, capture_output=True, text=True, env=entorno,
-    )
+def consultar(email, password=None, url=None):
+    opciones = ["-X", "-q", "-A", "-t", "-F", SEP, "-v", f"email={email}", "-v", "ON_ERROR_STOP=1"]
+    if url:
+        comando = ["psql", url] + opciones
+        entorno = dict(os.environ)
+    else:
+        comando = ["psql", "-h", HOST, "-p", PUERTO, "-U", USUARIO_BD, "-d", BD] + opciones
+        entorno = dict(os.environ, PGPASSWORD=password)
+    resultado = subprocess.run(comando, input=SQL, capture_output=True, text=True, env=entorno)
     if resultado.returncode != 0:
         print("Error al consultar la base de datos:\n" + resultado.stderr.strip())
         sys.exit(1)
@@ -91,12 +98,23 @@ def dibujar(filas):
 
 
 def main():
-    email = sys.argv[1].strip() if len(sys.argv) > 1 else ""
-    password = os.environ.get("PGPASSWORD") or getpass.getpass(
-        f"Contraseña de PostgreSQL ({USUARIO_BD}@{HOST}:{PUERTO}): ")
-    filas = consultar(email, password)
+    args = [a.strip() for a in sys.argv[1:]]
+    nube = "--nube" in args
+    args = [a for a in args if a != "--nube"]
+    email = args[0] if args else ""
+
+    if nube:
+        url = os.environ.get("NOTAS_URL") or getpass.getpass("Cadena de conexión de Neon: ")
+        filas = consultar(email, url=url.strip())
+        origen = "base de datos en la nube (Neon / Vercel)"
+    else:
+        password = os.environ.get("PGPASSWORD") or getpass.getpass(
+            f"Contraseña de PostgreSQL ({USUARIO_BD}@{HOST}:{PUERTO}): ")
+        filas = consultar(email, password=password)
+        origen = f"base de datos local '{BD}' en {HOST}:{PUERTO}"
+
     encabezado = f"Notas de {email}" if email else "Notas de todos los usuarios"
-    print(f"\n{encabezado}  —  base de datos '{BD}' en {HOST}:{PUERTO}\n")
+    print(f"\n{encabezado}  —  {origen}\n")
     if not filas:
         print("No hay notas para mostrar.")
         return
